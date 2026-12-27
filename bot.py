@@ -2,22 +2,26 @@ import os
 import asyncio
 from telegram import Update, ReplyKeyboardMarkup
 from telegram.ext import (
-    Application, CommandHandler, MessageHandler,
-    ContextTypes, filters
+    Application, CommandHandler,
+    MessageHandler, ContextTypes, filters
 )
 
 users = {}
 waiting = []
 pairs = {}
+blocked = set()
+
+MENU = ReplyKeyboardMarkup(
+    [["🔎 Найти друга"], ["⏹ Завершить", "🚫 Пожаловаться"]],
+    resize_keyboard=True
+)
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     uid = update.effective_user.id
-    users.setdefault(uid, {"gender": None, "age": None, "registered": False})
-
-    keyboard = [["👦 Мужской", "👧 Женский"]]
+    users.setdefault(uid, {"age": None, "registered": False})
     await update.message.reply_text(
-        "🎭 Добро пожаловать в AnonLink!\n\nВыбери свой пол:",
-        reply_markup=ReplyKeyboardMarkup(keyboard, resize_keyboard=True)
+        "Добро пожаловать в AnonLink!\n"
+        "Укажи свой возраст (13–17 лет).",
     )
 
 async def message(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -28,63 +32,53 @@ async def message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await start(update, context)
         return
 
-    if not users[uid]["gender"]:
-        if text not in ["👦 Мужской", "👧 Женский"]:
-            await update.message.reply_text("Выбери вариант кнопкой.")
-            return
-        users[uid]["gender"] = text
-        await update.message.reply_text("Сколько тебе лет? Введи число.")
-        return
-
-    if not users[uid]["age"]:
+    if not users[uid]["registered"]:
         if not text.isdigit() or not 13 <= int(text) <= 17:
-            await update.message.reply_text("Укажи возраст от 13 до 17 лет.")
+            await update.message.reply_text("Введи число от 13 до 17.")
             return
         users[uid]["age"] = int(text)
         users[uid]["registered"] = True
-        keyboard = [["🔎 Найти собеседника"]]
-        await update.message.reply_text(
-            "Регистрация завершена! 🎉",
-            reply_markup=ReplyKeyboardMarkup(keyboard, resize_keyboard=True)
-        )
+        await update.message.reply_text("Регистрация завершена!", reply_markup=MENU)
         return
 
-    if text == "🔎 Найти собеседника":
-        if uid in pairs:
-            await update.message.reply_text("Ты уже общаешься.")
+    if text == "🔎 Найти друга":
+        if uid in pairs or uid in waiting:
+            await update.message.reply_text("Ты уже ищешь или общаешься.")
             return
-        if uid in waiting:
-            await update.message.reply_text("Ищем собеседника...")
-            return
-
-        for other in waiting:
+        for other in waiting[:]:
             if abs(users[uid]["age"] - users[other]["age"]) <= 2:
                 waiting.remove(other)
                 pairs[uid] = other
                 pairs[other] = uid
-                await context.bot.send_message(uid, "🎉 Собеседник найден!")
-                await context.bot.send_message(other, "🎉 Собеседник найден!")
+                await context.bot.send_message(uid, "Собеседник найден!", reply_markup=MENU)
+                await context.bot.send_message(other, "Собеседник найден!", reply_markup=MENU)
                 return
-
         waiting.append(uid)
-        await update.message.reply_text("🔎 Ищем собеседника...")
+        await update.message.reply_text("Ищем друга...", reply_markup=MENU)
+        return
 
-    elif text == "⏹ Завершить":
+    if text == "⏹ Завершить":
         await stop(update, context)
+        return
 
-    elif uid in pairs:
+    if text == "🚫 Пожаловаться":
+        await update.message.reply_text("Жалоба принята. Для проверки обратись к модератору.")
+        return
+
+    if uid in pairs:
         other = pairs[uid]
-        await context.bot.send_message(other, text)
+        if (other, uid) not in blocked:
+            await context.bot.send_message(other, text)
 
 async def stop(update: Update, context: ContextTypes.DEFAULT_TYPE):
     uid = update.effective_user.id
     other = pairs.pop(uid, None)
     if other:
         pairs.pop(other, None)
-        await context.bot.send_message(other, "Собеседник завершил разговор.")
+        await context.bot.send_message(other, "Разговор завершён.")
     if uid in waiting:
         waiting.remove(uid)
-    await update.message.reply_text("Разговор завершён.")
+    await update.message.reply_text("Поиск или разговор завершён.", reply_markup=MENU)
 
 async def main():
     token = os.environ["BOT_TOKEN"]
